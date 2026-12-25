@@ -1,0 +1,66 @@
+name: Сборка релизного APK для RuStore
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Загрузка кода проекта
+        uses: actions/checkout@v4
+
+      - name: Установка Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Установка Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Скачивание исходников
+        run: |
+          curl -sL "https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=https%3A%2F%2Fyadi.sk%2Fd%2F32IGER6omXwVdA" -o link.json
+          python3 -c "import json; open('href.txt','w').write(json.load(open('link.json'))['href'])"
+          curl -L -o project.zip "$(cat href.txt)"
+          unzip -o project.zip
+
+      - name: Ключ подписи
+        run: |
+          if [ ! -f keystore.jks ]; then
+            keytool -genkeypair -v -keystore keystore.jks -alias podrabotka-sochi -keyalg RSA -keysize 2048 -validity 10000 -storepass PODRABOTKA_SOCHI_2026 -keypass PODRABOTKA_SOCHI_2026 -dname "CN=Podrabotka Sochi, OU=Dev, O=Podrabotka Sochi, L=Sochi, ST=Krasnodarskiy, C=RU"
+          else
+            echo "Ключ уже существует, используем его"
+          fi
+
+      - name: Сборка релизной версии
+        run: gradle assembleRelease
+
+      - name: Выравнивание и подпись APK
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" podrabotka-sochi-v3.apk
+          "$BUILD_TOOLS/apksigner" sign --ks keystore.jks --ks-key-alias podrabotka-sochi --ks-pass pass:PODRABOTKA_SOCHI_2026 --key-pass pass:PODRABOTKA_SOCHI_2026 podrabotka-sochi-v3.apk
+          "$BUILD_TOOLS/apksigner" verify podrabotka-sochi-v3.apk
+
+      - name: Публикация APK и ключа в репозиторий
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f podrabotka-sochi-v3.apk keystore.jks
+          git commit -m "Сборка APK 3.0" || echo "нечего коммитить"
+          git push
+
+      - name: Выгрузка артефактов
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-apk-rustore
+          path: podrabotka-sochi-v3.apk
